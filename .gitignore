@@ -38,6 +38,8 @@ id_*
 *.pem
 pwc_id_*
 !pwc_id_*.pub
+new_id_*
+!new_id_*.pub
 *.pem
 authorized_keys.bak-*
 test_vars.yml

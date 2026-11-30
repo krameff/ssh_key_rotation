@@ -1,0 +1,28 @@
+---
+
+# Included as a pre_task by every converge play that rotates a container. Switches that host from
+# Molecule's docker connection to real SSH as the rotation user, which is what the role uses in
+# production.
+#
+# Without this, the rollback's access probes never reach the container: probe_key.yml runs a real
+# ssh client from the control node to `ansible_host | default(inventory_hostname)`, and under the
+# docker connection that resolved to localhost. Every probe failed, the rollback reported "NO
+# credential could authenticate", and the scenario still passed - so none of the rescue's
+# probe-gated decisions (restore, policy re-apply, exact-restore removal) was ever tested.
+#
+# Facts, not play vars: play vars also apply to the role's `delegate_to: localhost` tasks, which would
+# then try to SSH to the container instead of running on the control node.
+
+- name: Converge | Connect to this container over real SSH as the rotation user
+  ansible.builtin.set_fact:
+    ansible_connection: ssh
+    ansible_host: >-
+      {{ lookup('file', ssh_key_rotation_test_dir ~ '/rotation_inventory.ini')
+         | regex_search('(?m)^' ~ inventory_hostname ~ '\s+ansible_host=(\S+)', '\1') | first }}
+    ansible_user: "{{ ssh_key_rotation_rollback_user }}"
+    ansible_become: true
+    ansible_remote_tmp: /tmp/.ansible-rotation
+    # ControlMaster off: a multiplexed socket would let a connection succeed with a key the host has
+    # already stopped accepting, which is exactly what these rotations change.
+    ansible_ssh_common_args: >-
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ControlMaster=no -o ControlPath=none

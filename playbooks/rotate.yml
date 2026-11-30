@@ -6,8 +6,8 @@
 #
 # ansible-playbook -i inventory.ini playbooks/rotate.yml \
 #   -e "old_private_key=~/.ssh/id_old" \
-#   -e "new_private_key=~/.ssh/pwc_id_ed25519" \
-#   -e "new_public_key_file=./pwc_id_ed25519.pub" \
+#   -e "new_private_key=~/.ssh/new_id_ed25519" \
+#   -e "new_public_key_file=./new_id_ed25519.pub" \
 #   -e "old_public_key_file=./id_old.pub"
 
 - name: Validate | Validate the local system and variables

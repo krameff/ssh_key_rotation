@@ -20,8 +20,8 @@ old_public_key_file: "~/.ssh/id_old.pub"
 
 # The key you are rotating TO. The verify stage reconnects with this one before anything is
 # deleted, so a bad path here fails safely rather than locking you out.
-new_private_key: "./pwc_id_ed25519"
-new_public_key_file: "./pwc_id_ed25519.pub"
+new_private_key: "./new_id_ed25519"
+new_public_key_file: "./new_id_ed25519.pub"
 
 # Optional. The account whose authorized_keys is rotated; defaults to the inventory's
 # ansible_user. Both keys above must belong to this same user.
