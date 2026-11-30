@@ -11,7 +11,7 @@ If you are interested in becoming a contributor, please drop us an email at <git
 
 This collection rotates SSH keys on live hosts. A bug here does not produce a wrong answer, it produces a machine nobody can log into.
 
-Every change must preserve the safety model described in the [README](README.md#safety-model). In particular:
+Every change must preserve the safety model described in the [README](README.md#how-it-works). In particular:
 
 - The old key is never removed until the new key has been proven to authenticate over a fresh connection.
 - Every `sshd_config` edit is validated with `sshd -t` before it is written.
@@ -94,7 +94,8 @@ molecule test -s default
 # The same rotation against a non-root user, to catch file-ownership mistakes
 molecule test -s nonroot
 
-# Deliberately breaks a rotation mid-verify, to prove the rescue block restores access
+# Breaks rotations in several ways, to prove each rollback restores access, and that an
+# unfinished earlier rotation stops the next one
 molecule test -s rollback
 ```
 
@@ -103,7 +104,7 @@ They rotate a non-root user, which is the only way an ownership mistake shows up
 under `become`, and a file left owned by root is silently ignored by sshd's `StrictModes`, locking
 the account out. With a `root` target that same bug looks correct.
 
-Both scenarios generate their own ephemeral SSH keypairs and inventory into Molecule's per-run directory, so nothing needs to exist in your working tree for them to run.
+All three scenarios generate their own ephemeral SSH keypairs and inventory into Molecule's per-run directory, so nothing needs to exist in your working tree for them to run.
 
 If you are iterating and do not want the container torn down between runs:
 
@@ -119,7 +120,7 @@ Any change to the rotation logic needs a test that would fail without it.
 
 Two things to watch out for, both of which have produced tests that could never fail:
 
-- **The container connection ignores SSH keys.** A task run over Molecule's `docker`/`podman` connection proves reachability, not authentication. To test that a key actually works, drive a real `ssh` client.
+- **The container connection ignores SSH keys.** A task run over Molecule's `docker`/`podman` connection proves reachability, not authentication. To test that a key actually works, drive a real `ssh` client. The `rollback` scenario connects over real SSH for this reason (see its `ssh_connection.yml`); without it, the role's own login checks could never reach the containers.
 - **Match key material literally, not as a regex.** Base64 key data contains characters that are regex metacharacters, so a naive pattern can match when the key is still present.
 
 Before you rely on a new assertion, break the thing it checks and confirm the test goes red.

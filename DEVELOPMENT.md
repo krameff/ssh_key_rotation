@@ -151,8 +151,9 @@ molecule test -s default
 # The same rotation, but against a non-root user whose primary group differs from its name
 molecule test -s nonroot
 
-# Runs the role's stages directly, breaking the second rotation mid-verify to prove the
-# block/rescue in roles/ssh_key_rotation/tasks/verify.yml actually restores access
+# Runs the role's stages directly over real SSH and breaks rotations in three ways: a failed
+# lock-down, a failed key-exchange check, and an unfinished earlier rotation. Proves each
+# rollback restores access and each exact-restore decision is made on a real login
 molecule test -s rollback
 ```
 
