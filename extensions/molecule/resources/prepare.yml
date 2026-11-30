@@ -127,6 +127,16 @@
       ansible.builtin.set_fact:
         ssh_key_rotation_container_ip: "{{ ssh_key_rotation_container_ip.stdout.split() | first }}"
 
+    # The role's access probes use StrictHostKeyChecking=accept-new against the control node's own
+    # known_hosts, while Docker hands the same IPs to every new run's containers with fresh host
+    # keys. A stale entry would make every probe fail with "Host key verification failed".
+    - name: Prepare | Forget any host key an earlier run's container left for this IP
+      ansible.builtin.command: ssh-keygen -R {{ ssh_key_rotation_container_ip }}
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      failed_when: false
+
     # Written once, from hostvars, instead of each host appending its own line with lineinfile.
     # That earlier approach had every host in the group read-modify-write the SAME file on the
     # control node concurrently (delegate_to: localhost, default forks), so a host's line could

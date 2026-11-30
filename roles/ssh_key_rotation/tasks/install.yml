@@ -22,6 +22,41 @@
     ssh_key_rotation_crypto_policy_no_tool_followup: "Only this role's sshd drop-in will carry the requested algorithms."
     ssh_key_rotation_crypto_policy_on_target: true
 
+# A rotation that never finished - its verify stage never ran, or a rollback died part way or could
+# not put the policy back - can leave this host on the crypto policy it applied, with the policy it
+# replaced recorded only in the state file. This run's install clears that record, so the original
+# would be lost for good. Stopped here, before anything changes, while it can still be put back.
+# Records from releases before state_version are not judged: every successful older run left a
+# record that looks unfinished.
+- name: Install | Read the state any previous rotation left on this host
+  ansible.builtin.include_tasks: state_read.yml
+
+- name: Install | Check whether an unfinished rotation's crypto policy is still applied
+  when:
+    - ssh_key_rotation_recorded.state_version is defined
+    - ssh_key_rotation_recorded.stage | default('') != 'complete'
+    - (ssh_key_rotation_recorded.crypto_policy | default({}, true)).applied is defined
+  ansible.builtin.command: update-crypto-policies --show
+  changed_when: false
+  failed_when: false
+  register: ssh_key_rotation_unfinished_policy_now
+
+- name: Install | Stop if an unfinished rotation left its crypto policy applied
+  when:
+    - not (ssh_key_rotation_allow_unfinished_previous_run | bool)
+    - ssh_key_rotation_unfinished_policy_now.rc | default(1) == 0
+    - ssh_key_rotation_unfinished_policy_now.stdout | trim == ssh_key_rotation_recorded.crypto_policy.applied
+  ansible.builtin.fail:
+    msg: >-
+      A previous rotation on this host (run {{ ssh_key_rotation_recorded.run_id | default('?') }},
+      stage "{{ ssh_key_rotation_recorded.stage | default('?') }}") changed the crypto policy from
+      "{{ ssh_key_rotation_recorded.crypto_policy.before | default('?') }}" to
+      "{{ ssh_key_rotation_recorded.crypto_policy.applied }}" and never finished or put it back.
+      Starting a new rotation would discard that record. Put the old policy back with
+      `update-crypto-policies --set {{ ssh_key_rotation_recorded.crypto_policy.before | default('?') }}`
+      and re-run, or set ssh_key_rotation_allow_unfinished_previous_run=true to keep
+      "{{ ssh_key_rotation_recorded.crypto_policy.applied }}" and proceed. Nothing has been changed.
+
 - name: Install | Resolve the target user's primary group
   ansible.builtin.include_tasks: resolve_target_identity.yml
 
@@ -63,6 +98,7 @@
     # run's rollback delete that run's drop-in or revert the crypto policy it set on purpose.
     ssh_key_rotation_state_reset: [dropins, crypto_policy]
     ssh_key_rotation_state:
+      state_version: 2
       run_id: "{{ ansible_facts.date_time.iso8601_basic_short }}"
       stage: install-started
       target_user: "{{ ssh_key_rotation_target_user }}"
@@ -83,7 +119,7 @@
 # credential being restored is demonstrably working. It is still probed rather than assumed.
 - name: Install | Apply changes, with automatic rollback if any of them fails
   block:
-    - name: Install | Install the new (PwC) public key in authorized_keys
+    - name: Install | Install the new public key in authorized_keys
       ansible.posix.authorized_key:
         user: "{{ ssh_key_rotation_target_user }}"
         key: "{{ lookup('file', new_public_key_file) }}"
@@ -360,20 +396,29 @@
     # `.dest is defined`, not `is succeeded`: a SKIPPED result also satisfies `is succeeded`, and
     # referencing .dest on one raises inside the rescue - which aborts the rescue and cancels the
     # rollback entirely.
+    # An empty or undefined old_private_key means no probe runs, and then the probe register may
+    # still hold an earlier task's result - so each probe's outcome is captured only if it really ran.
+    - name: Install rollback | Note which old private key this play was given
+      ansible.builtin.set_fact:
+        ssh_key_rotation_install_rb_old_key: "{{ old_private_key | default('', true) }}"
+        ssh_key_rotation_install_rb_has_backup: >-
+          {{ (ssh_key_rotation_recorded.authorized_keys | default({})).backup | default(none) is not none }}
+
     - name: Install rollback | Prove the old key still works before touching authorized_keys
       when:
-        - (ssh_key_rotation_recorded.authorized_keys | default({})).backup | default(none) is not none
-        - old_private_key is defined
+        - ssh_key_rotation_install_rb_has_backup | bool
+        - ssh_key_rotation_install_rb_old_key | length > 0
       ansible.builtin.include_tasks: probe_key.yml
       vars:
-        ssh_key_rotation_probe_key: "{{ old_private_key }}"
+        ssh_key_rotation_probe_key: "{{ ssh_key_rotation_install_rb_old_key }}"
         ssh_key_rotation_probe_label: old key
         ssh_key_rotation_probe_required: false
 
     - name: Install rollback | Restore the pre-install authorized_keys
       when:
-        - (ssh_key_rotation_recorded.authorized_keys | default({})).backup | default(none) is not none
-        - ssh_key_rotation_probe_result is defined and ssh_key_rotation_probe_result.rc == 0
+        - ssh_key_rotation_install_rb_has_backup | bool
+        - ssh_key_rotation_install_rb_old_key | length > 0
+        - ssh_key_rotation_probe_result.rc | default(1) == 0
       ansible.builtin.copy:
         src: "{{ ssh_key_rotation_recorded.authorized_keys.backup }}"
         dest: "~{{ ssh_key_rotation_target_user }}/.ssh/authorized_keys"
@@ -407,10 +452,10 @@
     # Guarded: an undefined variable referenced inside a rescue aborts the rescue and cancels the
     # rollback, so this never assumes old_private_key was supplied.
     - name: Install rollback | Prove the old key still authenticates after the rollback
-      when: old_private_key is defined
+      when: ssh_key_rotation_install_rb_old_key | length > 0
       ansible.builtin.include_tasks: probe_key.yml
       vars:
-        ssh_key_rotation_probe_key: "{{ old_private_key }}"
+        ssh_key_rotation_probe_key: "{{ ssh_key_rotation_install_rb_old_key }}"
         ssh_key_rotation_probe_label: old key
         ssh_key_rotation_probe_required: false
 
@@ -419,12 +464,14 @@
         msg: >-
           Install stage failed and was automatically rolled back.
           Original error: {{ ansible_failed_result.msg | default(ansible_failed_result) }}.
-          {{ ('CRITICAL: the old key could NOT authenticate on a fresh connection after the rollback'
-              ~ ' (ssh exited ' ~ (ssh_key_rotation_probe_result.rc | default('unknown') | string)
-              ~ ': ' ~ (ssh_key_rotation_probe_result.stderr | default('') | trim)
-              ~ '). Do not close existing sessions; recover via console if needed.')
-             if (ssh_key_rotation_probe_result is not defined or ssh_key_rotation_probe_result.rc != 0)
-             else 'The old key was re-proven on a fresh, unmultiplexed connection after the rollback.' }}
+          {{ 'old_private_key was not supplied to this play, so access could not be re-proven; verify by hand.'
+             if (ssh_key_rotation_install_rb_old_key | length == 0)
+             else ('The old key was re-proven on a fresh, unmultiplexed connection after the rollback.'
+                   if (ssh_key_rotation_probe_result.rc | default(1) == 0)
+                   else ('CRITICAL: the old key could NOT authenticate on a fresh connection after the rollback'
+                         ~ ' (ssh exited ' ~ (ssh_key_rotation_probe_result.rc | default('unknown') | string)
+                         ~ ': ' ~ (ssh_key_rotation_probe_result.stderr | default('') | trim)
+                         ~ '). Do not close existing sessions; recover via console if needed.')) }}
           {{ ("This role's sshd configuration was removed.")
              if (ssh_key_rotation_use_dropin | default(true) | bool)
              else ("This role's marked block was removed from sshd_config.") }}

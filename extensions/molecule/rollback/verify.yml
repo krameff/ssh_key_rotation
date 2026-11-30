@@ -109,13 +109,10 @@
       register: ssh_key_rotation_checkpoint_authorized_keys
 
     # Superset, not exact equality. The checkpoint is taken after rotation 1, i.e. BEFORE rotation
-    # 2's install stage adds key_b, whereas the rescue block restores the backup taken at the start
-    # of the VERIFY stage - which already contains key_b. Demanding an exact match would therefore
-    # require the rescue to undo the install stage, which it does not claim to do and should not:
-    # install is purely additive (it adds the new key and removes nothing), so it leaves nothing
-    # unsafe behind. The property that actually matters is that no key authorized before the failed
-    # rotation was lost - i.e. the known-good access is back. key_b remaining is expected and benign:
-    # it is a key the operator deliberately installed and holds the private half of.
+    # 2's install stage adds key_b. The rescue restores the pre-install backup with the new key in the
+    # same write, and keeps key_b when the old key cannot be proven (rotation 2), and rotation 4
+    # installs key_d. The property that actually matters is that no key authorized before the failed
+    # rotations was lost - i.e. the known-good access is back.
     - name: Verify | No authorized key from the pre-failure checkpoint was lost in the rollback
       vars:
         ssh_key_rotation_checkpoint_key_lines: >-
@@ -148,3 +145,26 @@
           key_a (the known-good key from the successful first rotation) is NOT in authorized_keys
           after the rollback - the rescue block failed to restore the pre-failure access.
         success_msg: "key_a is back in authorized_keys after the rollback."
+
+    # Rotation 2 ran in exact-restore mode WITHOUT old_private_key. Its probe could only prove the new
+    # key, which says nothing about the old one, so the new key had to stay.
+    - name: Verify | key_b was kept, since rotation 2 could not prove the old key
+      ansible.builtin.assert:
+        that: >-
+          lookup('file', ssh_key_rotation_test_dir + '/key_b.pub').split()[1]
+          in (ssh_key_rotation_post_failure_authorized_keys.content | b64decode)
+        fail_msg: >-
+          key_b is gone. Rotation 2's rollback removed the new key after proving only the new key -
+          the host now depends on an old key the rollback never tested.
+        success_msg: "key_b was kept, because the old key could not be proven."
+
+    # Rotation 3 ran in exact-restore mode WITH old_private_key, and failed at the key-exchange probe.
+    - name: Verify | key_c was removed once rotation 3's rollback proved key_a
+      ansible.builtin.assert:
+        that: >-
+          lookup('file', ssh_key_rotation_test_dir + '/key_c.pub').split()[1]
+          not in (ssh_key_rotation_post_failure_authorized_keys.content | b64decode)
+        fail_msg: >-
+          key_c is still in authorized_keys. Rotation 3's key-exchange failure should have rolled back
+          and, in exact-restore mode with the old key proven, removed key_c.
+        success_msg: "key_c was removed after the old key was proven."

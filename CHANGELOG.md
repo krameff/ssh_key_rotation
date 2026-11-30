@@ -1,8 +1,14 @@
 # Changelog
 
-## [0.9.2] - 2026-10-15
+## [0.9.2] - Unreleased
 
 ### Fixed
+
+- With `ssh_key_rotation_rollback_remove_new_key: true`, a failed verify stage could delete the new key after testing only the new key, leaving the host relying on an old key nobody had checked. The new key is now removed only after the old key itself logs in. If `old_private_key` is not given to the verify play, the new key is kept and the message says why.
+- A failed key-exchange check in the verify stage (`ssh_key_rotation_pqc_require_effective`) stopped the run without rolling back, leaving the new key, the drop-in and any crypto-policy change in place. It now rolls back like any other verify failure. A missing `new_private_key` now also rolls back instead of just stopping.
+- Running the verify stage again on its own, after a rotation had already finished, could roll back that finished rotation if it failed: put the retired key back, delete the drop-in and revert the crypto policy. It now undoes only what that verify run itself changed.
+- If a rotation never finished and left its crypto policy applied, the next install erased the record of the original policy, so it could never be restored automatically. The install now stops first and tells you how to put the policy back. Set `ssh_key_rotation_allow_unfinished_previous_run: true` to keep the applied policy and carry on. Hosts last rotated with an older release are not affected.
+- The rollback messages were wrong in a few cases: "NO credential could authenticate" when only the old key failed and the new key still works; nothing said when the crypto policy was deliberately left in place; an empty `old_private_key` could be counted as a successful check.
 
 - A crypto-policy change could lock every modern client out of a FIPS-mode host: on AlmaLinux 10.1, `TEST-PQ` made sshd advertise ML-KEM and then reject it, and because `update-crypto-policies` restarts sshd, no rollback could run. The desired policy is now rendered and checked before anything is applied. See [FIPS-mode hosts](PQC.md#fips-mode-hosts).
 - All crypto-policy checks now run before the install stage changes anything, so a stop leaves the host exactly as it was found. A missing module used to be caught only after the new key and drop-in were written.
@@ -25,8 +31,15 @@
   - A policy leaving only post-quantum key exchange, such as RHEL 10.2's `FUTURE`, which cuts off every client without PQC support: `ssh_key_rotation_allow_pqc_only_kex`.
   - A policy this playbook's own ssh client could no longer connect under: no override, since the run would lock itself out. See [Policies that cut clients off](PQC.md#policies-that-cut-clients-off).
 - `ssh_key_rotation_pqc_require_effective` (default `true`).
+- `ssh_key_rotation_allow_unfinished_previous_run` (default `false`). A successful verify stage now records the rotation as `complete` in the host's state file.
+- The `rollback` molecule scenario now connects over real SSH, so it tests the rollback's own login checks. Before, those checks always failed in the containers and the scenario passed anyway. It also covers the three fixes above.
 - `extensions/vhs/`: live PQC test scenarios against real VMs, run from podman control nodes, a VHS tape that replays and records them, `pqc_matrix.sh`, which runs them all plus negative proofs unattended, and `scenario_frames.sh`, which saves each scenario's final screen from the recording. Not included in the collection build.
-- README: FIPS and PQC at a glance table, what works and what the role refuses, per platform.
+- A "What works where" table in PQC.md: what works and what the role refuses, per platform.
+
+### Documentation
+
+- README, QUICKSTART and PQC.md rewritten in plain language. The README is about half its old length, and its description of the install and verify steps now matches what the role does (it writes its own files in `sshd_config.d` and never sets `AuthorizedKeysFile`).
+- The example new key is now called `new_id_ed25519` (was `pwc_id_ed25519`).
 
 ## [0.9.1] - 2026-08-13
 

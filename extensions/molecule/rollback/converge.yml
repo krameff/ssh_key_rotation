@@ -1,6 +1,7 @@
 ---
 
-# Runs TWO rotations against the container(s):
+# Runs FOUR rotations against the container(s), each connecting over real SSH as the rotation user
+# (see ssh_connection.yml for why that matters to the rollback):
 #   1. seed_key -> key_a: a normal, fully successful rotation (this scenario leaves password
 #      and keyboard-interactive auth ENABLED on purpose, so run 2 below has something new to
 #      disable and therefore something that can fail).
@@ -10,11 +11,17 @@
 #      time (a real, first-time sshd_config change) - by then, authorized_keys has already
 #      been backed up and had key_a removed, so this is a legitimate way to make the rescue:
 #      block in roles/ssh_key_rotation/tasks/verify.yml fire, without editing any role logic.
+#      Exact-restore mode is on but old_private_key is NOT given to the verify play, so the old
+#      key cannot be proven: the new key must be kept.
+#   3. key_a -> key_c: the verify stage requires a key exchange the container's sshd never offers,
+#      so the PQC probe fails. That must roll back like any other verify failure, and in
+#      exact-restore mode with old_private_key given, remove key_c once key_a is proven.
+#   4. key_a -> key_d, install only: a seeded record of an unfinished rotation that left the current
+#      crypto policy applied must stop the install before it changes anything, unless overridden.
 #
 # This scenario invokes the role's stages directly (like playbooks/rotate.yml does) instead of
-# shelling out to that playbook, because it needs a different ssh_key_rotation_sshd_service
-# value on the second rotation's verify stage only - not achievable with a single shared
-# extra-vars file passed to one ansible-playbook invocation.
+# shelling out to that playbook, because it needs different settings per rotation and per stage -
+# not achievable with a single shared extra-vars file passed to one ansible-playbook invocation.
 
 - name: Converge | Validate stage (rotation 1, seed_key -> key_a)
   hosts: localhost
@@ -43,6 +50,9 @@
     new_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_a.pub"
     ansible_ssh_private_key_file: "{{ old_private_key }}"
     ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
   tasks:
     - name: Converge | Run role install stage
       ansible.builtin.include_role:
@@ -61,6 +71,9 @@
     ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
     ssh_key_rotation_disable_password_auth: false
     ssh_key_rotation_disable_kbd_interactive: false
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
   tasks:
     - name: Converge | Run role verify stage
       ansible.builtin.include_role:
@@ -73,6 +86,9 @@
   vars:
     ssh_key_rotation_test_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
     ansible_ssh_private_key_file: "{{ ssh_key_rotation_test_dir }}/key_a"
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
   tasks:
     - name: Converge | Read authorized_keys after rotation 1
       ansible.builtin.slurp:
@@ -86,6 +102,22 @@
         mode: "0600"
       delegate_to: localhost
 
+    # A successful verify must leave a record the next install treats as finished.
+    - name: Converge | Read the rotation state after rotation 1
+      ansible.builtin.slurp:
+        src: /etc/ansible/facts.d/ssh_key_rotation.fact
+      become: true
+      register: ssh_key_rotation_test_state_1
+
+    - name: Converge | Assert rotation 1 was recorded as complete
+      vars:
+        ssh_key_rotation_test_state: "{{ ssh_key_rotation_test_state_1.content | b64decode | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - ssh_key_rotation_test_state.stage == 'complete'
+          - ssh_key_rotation_test_state.state_version == 2
+        fail_msg: "Rotation 1 succeeded but its state is {{ ssh_key_rotation_test_state }}"
+
 - name: Converge | Install stage (rotation 2, key_a -> key_b)
   hosts: rotate
   gather_facts: true
@@ -97,12 +129,16 @@
     new_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_b.pub"
     ansible_ssh_private_key_file: "{{ old_private_key }}"
     ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
   tasks:
     - name: Converge | Run role install stage
       ansible.builtin.include_role:
         name: ssh_key_rotation
         tasks_from: install
 
+# old_private_key is deliberately NOT defined here, as for a caller driving the stages with tasks_from.
 - name: Converge | Verify stage (rotation 2, key_a -> key_b) - deliberately broken reload
   hosts: rotate
   gather_facts: false
@@ -114,6 +150,10 @@
     ansible_ssh_private_key_file: "{{ new_private_key }}"
     ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
     ssh_key_rotation_sshd_service: "bogus-sshd-molecule-test"
+    ssh_key_rotation_rollback_remove_new_key: true
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
   tasks:
     # block/rescue, not `ignore_errors` + `register` on the include_role: ignore_errors does NOT
     # propagate into the tasks of an included role, so a failure inside verify.yml fails the play
@@ -135,15 +175,229 @@
         # Asserting on the rollback's own diagnostic, not merely "something failed": that message is
         # only ever reached if the rescue block ran all the way through (restore -> reload ->
         # connectivity check -> report). A bare `is failed` would also pass when the rescue aborted
-        # partway, which is exactly the bug this scenario exists to catch.
-        - name: Converge | Assert the rescue block ran to completion and reported the rollback
+        # partway, which is exactly the bug this scenario exists to catch. 'Access was re-proven'
+        # shows the rollback's own probe really reached the container.
+        #
+        # The last clause is the exact-restore guard: a pass by the NEW key must not count as proof
+        # that the old one works, so the new key has to be kept.
+        - name: Converge | Assert the rescue completed, re-proved access and kept the unproven new key
           ansible.builtin.assert:
-            that: >-
-              'automatically rolled back' in (ansible_failed_result.msg | default(''))
+            that:
+              - "'automatically rolled back' in (ansible_failed_result.msg | default(''))"
+              - "'Access was re-proven' in (ansible_failed_result.msg | default(''))"
+              - "'old_private_key was not supplied' in (ansible_failed_result.msg | default(''))"
             fail_msg: >-
-              Rotation 2's verify stage failed, but not at the rollback diagnostic - the rescue
-              block did not run to completion, so access was not verified after the restore.
-              Last error was: {{ ansible_failed_result.msg | default('none') }}
+              Rotation 2's rollback did not report what it should. Last error was:
+              {{ ansible_failed_result.msg | default('none') }}
             success_msg: >-
-              Rescue block ran to completion: authorized_keys/sshd_config restored, connectivity
-              re-confirmed with the new key, and the rollback reported to the operator.
+              Rescue block ran to completion, re-proved access on a fresh connection, and kept the
+              new key because the old one could not be proven.
+
+- name: Converge | Install stage (rotation 3, key_a -> key_c)
+  hosts: rotate
+  gather_facts: true
+  vars:
+    ssh_key_rotation_test_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    old_private_key: "{{ ssh_key_rotation_test_dir }}/key_a"
+    old_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_a.pub"
+    new_private_key: "{{ ssh_key_rotation_test_dir }}/key_c"
+    new_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_c.pub"
+    ansible_ssh_private_key_file: "{{ old_private_key }}"
+    ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
+  tasks:
+    - name: Converge | Run role install stage
+      ansible.builtin.include_role:
+        name: ssh_key_rotation
+        tasks_from: install
+
+# diffie-hellman-group1-sha1 stands in for "a key exchange the server will not negotiate": this
+# control node's ssh still knows it, and none of the three images' sshd offers it by default. Set on
+# the verify play only, so install never asserts it is in effect, and the PQC probe - which offers
+# ONLY these algorithms - is what fails. ML-KEM would not do: Rocky 10's DEFAULT policy already offers it.
+- name: Converge | Verify stage (rotation 3, key_a -> key_c) - key exchange the server refuses
+  hosts: rotate
+  gather_facts: false
+  vars:
+    ssh_key_rotation_test_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    old_private_key: "{{ ssh_key_rotation_test_dir }}/key_a"
+    old_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_a.pub"
+    new_private_key: "{{ ssh_key_rotation_test_dir }}/key_c"
+    new_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_c.pub"
+    ansible_ssh_private_key_file: "{{ new_private_key }}"
+    ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
+    ssh_key_rotation_pqc_kex_algorithms: [diffie-hellman-group1-sha1]
+    ssh_key_rotation_rollback_remove_new_key: true
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
+  tasks:
+    - name: Converge | Expect the key-exchange probe to fail and the verify stage to roll back
+      block:
+        - name: Converge | Run role verify stage (expected to fail at the key-exchange probe)
+          ansible.builtin.include_role:
+            name: ssh_key_rotation
+            tasks_from: verify
+
+        - name: Converge | Fail if the verify stage unexpectedly succeeded
+          ansible.builtin.fail:
+            msg: >-
+              Expected rotation 3's key-exchange probe to fail - the verify stage succeeded instead,
+              so this test proves nothing.
+      rescue:
+        - name: Converge | Assert the failed probe rolled back and the proven old key replaced the new one
+          ansible.builtin.assert:
+            that:
+              - "'offering only diffie-hellman-group1-sha1' in (ansible_failed_result.msg | default(''))"
+              - "'automatically rolled back' in (ansible_failed_result.msg | default(''))"
+              - "'Access was re-proven' in (ansible_failed_result.msg | default(''))"
+              - "'exact pre-install contents' in (ansible_failed_result.msg | default(''))"
+            fail_msg: >-
+              Rotation 3's key-exchange probe failure was not rolled back as expected. Last error was:
+              {{ ansible_failed_result.msg | default('none') }}
+            success_msg: >-
+              The failed key-exchange probe triggered the rollback, which proved key_a and then
+              removed key_c (exact-restore mode).
+
+- name: Converge | Check the host after rotation 3's rollback (connecting with key_a)
+  hosts: rotate
+  gather_facts: false
+  vars:
+    ssh_key_rotation_test_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    ansible_ssh_private_key_file: "{{ ssh_key_rotation_test_dir }}/key_a"
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
+  tasks:
+    - name: Converge | Read the rotation state after rotation 3
+      ansible.builtin.slurp:
+        src: /etc/ansible/facts.d/ssh_key_rotation.fact
+      become: true
+      register: ssh_key_rotation_test_state_3
+
+    - name: Converge | Assert rotation 3 was recorded as rolled back
+      ansible.builtin.assert:
+        that: (ssh_key_rotation_test_state_3.content | b64decode | from_json).stage == 'verify-rolled-back'
+        fail_msg: "Rotation 3's state is {{ ssh_key_rotation_test_state_3.content | b64decode }}"
+
+# Rotation 4: the record an unfinished rotation leaves behind when its policy was never put back.
+# On a host with update-crypto-policies the install must stop and change nothing; on one without
+# (Ubuntu) there is no policy at stake, so it must proceed. The override then lets the blocked hosts
+# through - a positive control that the gate, not some other failure, is what stopped them.
+- name: Converge | Seed the record of an unfinished rotation that left the current crypto policy applied
+  hosts: rotate
+  gather_facts: false
+  vars:
+    ssh_key_rotation_test_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    ansible_ssh_private_key_file: "{{ ssh_key_rotation_test_dir }}/key_a"
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
+  tasks:
+    - name: Converge | Read the current crypto policy, if this host has the tool
+      ansible.builtin.command: update-crypto-policies --show
+      changed_when: false
+      failed_when: false
+      register: ssh_key_rotation_test_policy_now
+
+    - name: Converge | Note whether the gate should block this host
+      ansible.builtin.set_fact:
+        ssh_key_rotation_test_expect_blocked: "{{ ssh_key_rotation_test_policy_now.rc | default(1) == 0 }}"
+
+    - name: Converge | Show which hosts exercise the gate
+      ansible.builtin.debug:
+        msg: >-
+          update-crypto-policies {{ 'present (policy ' ~ (ssh_key_rotation_test_policy_now.stdout | trim) ~ '): the install must stop'
+          if (ssh_key_rotation_test_expect_blocked | bool) else 'absent: the install must proceed' }}
+
+    - name: Converge | Write the seeded rotation state
+      ansible.builtin.copy:
+        dest: /etc/ansible/facts.d/ssh_key_rotation.fact
+        mode: "0600"
+        content: >-
+          {{ {'state_version': 2, 'run_id': 'molecule-seeded', 'stage': 'install-started',
+              'crypto_policy': {'before': 'MOLECULE-ORIGINAL',
+                                'applied': (ssh_key_rotation_test_policy_now.stdout | default('') | trim)}}
+             | to_nice_json }}
+      become: true
+
+- name: Converge | Install stage (rotation 4, key_a -> key_d) - expected to stop where a policy is at stake
+  hosts: rotate
+  gather_facts: true
+  vars:
+    ssh_key_rotation_test_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    old_private_key: "{{ ssh_key_rotation_test_dir }}/key_a"
+    old_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_a.pub"
+    new_private_key: "{{ ssh_key_rotation_test_dir }}/key_d"
+    new_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_d.pub"
+    ansible_ssh_private_key_file: "{{ old_private_key }}"
+    ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
+  tasks:
+    - name: Converge | Run the install stage against the unfinished record
+      block:
+        - name: Converge | Run role install stage
+          ansible.builtin.include_role:
+            name: ssh_key_rotation
+            tasks_from: install
+
+        - name: Converge | Note that the install was not blocked
+          ansible.builtin.set_fact:
+            ssh_key_rotation_test_blocked: false
+      rescue:
+        - name: Converge | Note that the install was blocked, and why
+          ansible.builtin.set_fact:
+            ssh_key_rotation_test_blocked: true
+            ssh_key_rotation_test_block_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Converge | Read authorized_keys after the rotation 4 install
+      ansible.builtin.slurp:
+        src: "/home/{{ ssh_key_rotation_rollback_user }}/.ssh/authorized_keys"
+      register: ssh_key_rotation_test_ak_4
+
+    - name: Converge | Assert the install stopped, untouched, exactly where a crypto policy was at stake
+      vars:
+        ssh_key_rotation_test_key_d_installed: >-
+          {{ lookup('file', ssh_key_rotation_test_dir + '/key_d.pub').split()[1]
+             in (ssh_key_rotation_test_ak_4.content | b64decode) }}
+      ansible.builtin.assert:
+        that:
+          - ssh_key_rotation_test_blocked == (ssh_key_rotation_test_expect_blocked | bool)
+          - (ssh_key_rotation_test_key_d_installed | bool) != (ssh_key_rotation_test_expect_blocked | bool)
+          - >-
+            (not (ssh_key_rotation_test_expect_blocked | bool))
+            or ('never finished or put it back' in (ssh_key_rotation_test_block_msg | default('')))
+        fail_msg: >-
+          Expected blocked={{ ssh_key_rotation_test_expect_blocked }}, got
+          blocked={{ ssh_key_rotation_test_blocked }}, key_d installed={{ ssh_key_rotation_test_key_d_installed }}.
+          Message: {{ ssh_key_rotation_test_block_msg | default('(none)') }}
+        success_msg: >-
+          {{ 'Stopped before changing anything, as expected for a host with a crypto policy at stake.'
+             if (ssh_key_rotation_test_expect_blocked | bool)
+             else 'Not blocked, as expected for a host without update-crypto-policies.' }}
+
+- name: Converge | Install stage (rotation 4 again) - the override lets the blocked hosts through
+  hosts: rotate
+  gather_facts: true
+  vars:
+    ssh_key_rotation_test_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    old_private_key: "{{ ssh_key_rotation_test_dir }}/key_a"
+    old_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_a.pub"
+    new_private_key: "{{ ssh_key_rotation_test_dir }}/key_d"
+    new_public_key_file: "{{ ssh_key_rotation_test_dir }}/key_d.pub"
+    ansible_ssh_private_key_file: "{{ old_private_key }}"
+    ssh_key_rotation_target_user: "{{ ssh_key_rotation_rollback_user }}"
+    ssh_key_rotation_allow_unfinished_previous_run: true
+  pre_tasks:
+    - name: Converge | Use real SSH
+      ansible.builtin.include_tasks: ssh_connection.yml
+  tasks:
+    - name: Converge | Run role install stage with the override
+      when: ssh_key_rotation_test_expect_blocked | bool
+      ansible.builtin.include_role:
+        name: ssh_key_rotation
+        tasks_from: install

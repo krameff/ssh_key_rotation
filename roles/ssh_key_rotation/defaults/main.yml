@@ -49,6 +49,9 @@ ssh_key_rotation_accept_fips_validation_gap: false
 ssh_key_rotation_allow_non_fips_algorithms: false
 # A crypto policy leaving only post-quantum key exchange (RHEL 10.2's FUTURE), cutting off clients without PQC.
 ssh_key_rotation_allow_pqc_only_kex: false
+# An earlier rotation on this host never finished and left its crypto policy applied; a new run would lose the
+# record of the policy it replaced. true keeps the applied policy and proceeds.
+ssh_key_rotation_allow_unfinished_previous_run: false
 
 # Maps an ssh-keygen -l key type to its real signature algorithm(s) for PubkeyAcceptedAlgorithms (FIPS drops ssh-ed25519); see README's Key Validation.
 ssh_key_rotation_key_type_signature_algorithms:
@@ -97,7 +100,8 @@ ssh_key_rotation_manage_sshd_dropin: false
 # on the old key still working - which is not guaranteed if a previous run used make_exclusive, or
 # the key is passphrase-protected, or a crypto policy no longer accepts its algorithm. Set true to
 # restore the pre-install authorized_keys exactly; the rollback then proves the old key
-# authenticates BEFORE removing anything, and keeps the new key if that proof fails.
+# authenticates BEFORE removing anything, and keeps the new key if that proof fails. The proof needs
+# old_private_key in the verify play (playbooks/rotate.yml passes it); without it the new key is kept.
 ssh_key_rotation_rollback_remove_new_key: false
 
 # Checks the lock-down actually applies to the user being rotated, via `sshd -T -C`, not just
