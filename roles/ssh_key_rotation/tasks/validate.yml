@@ -111,7 +111,7 @@
 # Confirms the CONTROL NODE's own ssh binary supports these algorithms; the target's sshd support is checked in the install stage.
 - name: Validate | Query the control node's supported KEX algorithms
   when: ssh_key_rotation_pqc_kex_algorithms | length > 0
-  ansible.builtin.command: ssh -Q kex
+  ansible.builtin.command: "{{ ansible_ssh_executable | default(lookup('ansible.builtin.config', 'ssh_executable', plugin_type='connection', plugin_name='ssh'), true) }} -Q kex"
   changed_when: false
   failed_when: false
   register: ssh_key_rotation_local_kex_support
@@ -139,7 +139,7 @@
 
 - name: Validate | Query the control node's supported public key signature algorithms
   when: ssh_key_rotation_pqc_pubkey_algorithms | length > 0
-  ansible.builtin.command: ssh -Q key-sig
+  ansible.builtin.command: "{{ ansible_ssh_executable | default(lookup('ansible.builtin.config', 'ssh_executable', plugin_type='connection', plugin_name='ssh'), true) }} -Q key-sig"
   changed_when: false
   failed_when: false
   register: ssh_key_rotation_local_keysig_support
