@@ -162,7 +162,7 @@ Set one to `true` only once you understand the risk it describes.
 |----------|------------|
 | `ssh_key_rotation_allow_unfinished_previous_run` | An earlier rotation on the host never finished and left its crypto policy applied. A new run would lose the record of the original policy. The message says how to put it back |
 | `ssh_key_rotation_accept_fips_validation_gap` | An AlmaLinux or Rocky Linux host is in FIPS mode, but its community packages are not FIPS 140-3 validated. See [PQC.md](PQC.md#fips-mode-is-not-fips-validation) |
-| `ssh_key_rotation_allow_non_fips_algorithms` | On a FIPS-mode host, the requested algorithms or crypto policy go beyond what FIPS allows. sshd would offer them and then drop clients that pick them. Use only with console access |
+| `ssh_key_rotation_allow_non_fips_algorithms` | On a FIPS-mode host (or your machine, if it is in FIPS mode), the requested algorithms or crypto policy go beyond what FIPS allows, so connections that use them would be dropped mid-handshake. Use only with console access |
 | `ssh_key_rotation_allow_pqc_only_kex` | A crypto policy would leave only post-quantum key exchange, cutting off every client without it |
 
 One stop has no override: a crypto policy that the playbook's own ssh client could not connect
