@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.9.2] - Unreleased
+## [0.10.0] - Unreleased
 
 ### Fixed
 
@@ -13,6 +13,21 @@
 - On a control node in FIPS mode, the check on requested algorithms said sshd would reject them, although only the control node's ssh client uses them there. The message now says so, and CA signature algorithms, which the client never uses, are no longer checked there.
 - If applying the crypto policy itself failed, the rollback warned that the policy had been changed and "changed by something else since". It now says the policy is unchanged and there is nothing to put back.
 - The rollback messages were wrong in a few cases: "NO credential could authenticate" when only the old key failed and the new key still works; nothing said when the crypto policy was deliberately left in place; an empty `old_private_key` could be counted as a successful check.
+
+### Added
+
+- `ssh_key_rotation_allow_unfinished_previous_run` (default `false`). A successful verify stage now records the rotation as `complete` in the host's state file.
+- The `rollback` molecule scenario now connects over real SSH, so it tests the rollback's own login checks. Before, those checks always failed in the containers and the scenario passed anyway. It also covers the fixes above, and a crypto policy that cannot be applied.
+
+### Documentation
+
+- The "What works where" table moved from the README to PQC.md.
+- README, QUICKSTART and PQC.md rewritten in plain language. The README is about half its old length, and its description of the install and verify steps now matches what the role does (it writes its own files in `sshd_config.d` and never sets `AuthorizedKeysFile`).
+- The example new key is now called `new_id_ed25519` (was `pwc_id_ed25519`).
+
+## [0.9.2] - 2026-10-15
+
+### Fixed
 
 - A crypto-policy change could lock every modern client out of a FIPS-mode host: on AlmaLinux 10.1, `TEST-PQ` made sshd advertise ML-KEM and then reject it, and because `update-crypto-policies` restarts sshd, no rollback could run. The desired policy is now rendered and checked before anything is applied. See [FIPS-mode hosts](PQC.md#fips-mode-hosts).
 - All crypto-policy checks now run before the install stage changes anything, so a stop leaves the host exactly as it was found. A missing module used to be caught only after the new key and drop-in were written.
@@ -35,15 +50,8 @@
   - A policy leaving only post-quantum key exchange, such as RHEL 10.2's `FUTURE`, which cuts off every client without PQC support: `ssh_key_rotation_allow_pqc_only_kex`.
   - A policy this playbook's own ssh client could no longer connect under: no override, since the run would lock itself out. See [Policies that cut clients off](PQC.md#policies-that-cut-clients-off).
 - `ssh_key_rotation_pqc_require_effective` (default `true`).
-- `ssh_key_rotation_allow_unfinished_previous_run` (default `false`). A successful verify stage now records the rotation as `complete` in the host's state file.
-- The `rollback` molecule scenario now connects over real SSH, so it tests the rollback's own login checks. Before, those checks always failed in the containers and the scenario passed anyway. It also covers the three fixes above, and a crypto policy that cannot be applied.
 - `extensions/vhs/`: live PQC test scenarios against real VMs, run from podman control nodes, a VHS tape that replays and records them, `pqc_matrix.sh`, which runs them all plus negative proofs unattended, and `scenario_frames.sh`, which saves each scenario's final screen from the recording. Not included in the collection build.
-- A "What works where" table in PQC.md: what works and what the role refuses, per platform.
-
-### Documentation
-
-- README, QUICKSTART and PQC.md rewritten in plain language. The README is about half its old length, and its description of the install and verify steps now matches what the role does (it writes its own files in `sshd_config.d` and never sets `AuthorizedKeysFile`).
-- The example new key is now called `new_id_ed25519` (was `pwc_id_ed25519`).
+- README: FIPS and PQC at a glance table, what works and what the role refuses, per platform.
 
 ## [0.9.1] - 2026-08-13
 
