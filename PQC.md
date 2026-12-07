@@ -191,8 +191,10 @@ So on a FIPS-mode host the role refuses, before changing anything:
   `DEFAULT:PQ`. Modules that only remove algorithms, such as `NO-PQ`, are allowed. If the policy
   cannot be built in advance, it is refused rather than guessed at.
 
-These checks also run on your machine, which is often a bastion people log in to. With console
-access, `ssh_key_rotation_allow_non_fips_algorithms: true` turns them off.
+These checks also run on your machine when it is in FIPS mode. There the requested key exchange and
+key algorithms go to its own ssh client, which can drop them mid-handshake in the same way, and a
+crypto-policy change reaches its own sshd (it is often a bastion people log in to). With console
+access, `ssh_key_rotation_allow_non_fips_algorithms: true` turns these checks off.
 
 Whether a FIPS-mode host can use PQC for SSH at all depends on the distribution. On AlmaLinux 10.1
 it cannot: its `FIPS` policy comments "not supported in FIPS ATM" for OpenSSH. RHEL 10.2 adds the
@@ -236,8 +238,10 @@ Before any crypto-policy change on a host, FIPS mode or not, the role builds the
 without applying it and asks:
 
 - **Could this playbook still connect?** The key exchange, host key and cipher lists must each
-  share at least one algorithm with your machine's `ssh` (`ssh -Q kex`, `key-sig`, `cipher`), and
-  the old and new keys must still be accepted. If not, the run stops, with no override: the change
+  share at least one algorithm with what your machine's ssh would really offer: its settings as
+  `ssh -G` shows them, which include its config files, its own crypto policy and the options Ansible
+  passes. The old and new keys must also still be accepted. If `ssh -G` cannot be run, the check
+  falls back to what ssh was built with (`ssh -Q`), with a warning. If not, the run stops, with no override: the change
   would cut off the run's own connection. Run from a machine whose OpenSSH supports the new policy.
 - **Would only post-quantum key exchange be left?** As under RHEL 10.2's `FUTURE`, that cuts off
   every client without PQC. The run stops; if every client that needs the host supports PQC, set
