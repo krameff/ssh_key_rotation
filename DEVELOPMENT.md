@@ -151,8 +151,9 @@ molecule test -s default
 # The same rotation, but against a non-root user whose primary group differs from its name
 molecule test -s nonroot
 
-# Runs the role's stages directly, breaking the second rotation mid-verify to prove the
-# block/rescue in roles/ssh_key_rotation/tasks/verify.yml actually restores access
+# Runs the role's stages directly over real SSH and breaks rotations in three ways: a failed
+# lock-down, a failed key-exchange check, and an unfinished earlier rotation. Proves each
+# rollback restores access and each exact-restore decision is made on a real login
 molecule test -s rollback
 ```
 
@@ -228,9 +229,8 @@ Keep generated keys out of the working tree. `.gitignore` covers the common patt
 
 The collection follows [Semantic Versioning](https://semver.org/):
 
-The collection is pre-1.0 and has not been released, so there is nothing published to stay
-compatible with. Until 1.0.0 ships, behaviour may change within `0.x` releases without a major
-bump; the changes are still written up in `CHANGELOG.md` so they are never a surprise. The scheme
+The collection is pre-1.0. Until 1.0.0 ships, behaviour may change within `0.x` releases without
+a major bump; the changes are still written up in `CHANGELOG.md` so they are never a surprise. The scheme
 below applies from 1.0.0 onwards.
 
 - **Major** (1.0.0 to 2.0.0), for breaking changes: renamed or retyped variables, removed playbooks or features, or changed behaviour that could affect an existing workflow.
@@ -245,7 +245,7 @@ New variables should default to off or empty, so that upgrading never changes wh
 
 ```bash
 ansible-galaxy collection build .
-# Output: ./krameff-ssh_key_rotation-0.9.2.tar.gz
+# Output: ./krameff-ssh_key_rotation-0.10.0.tar.gz
 ```
 
 `galaxy.yml`'s `build_ignore` keeps the Molecule scenarios, CI configuration, editor and agent directories, and any local inventory or key material out of the tarball.
@@ -259,7 +259,7 @@ So the order is: bump `version` in `galaxy.yml`, move the `Unreleased` changelog
 To publish by hand if you need to:
 
 ```bash
-ansible-galaxy collection publish ./krameff-ssh_key_rotation-0.9.2.tar.gz \
+ansible-galaxy collection publish ./krameff-ssh_key_rotation-0.10.0.tar.gz \
   --api-key <your-api-key>
 ```
 

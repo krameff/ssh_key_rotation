@@ -21,4 +21,10 @@
         type: ed25519
       - name: key_b
         type: ed25519
+      - name: key_c
+        type: ed25519
+      - name: key_d
+        type: ed25519
+      - name: key_e
+        type: ed25519
     ssh_key_rotation_test_seed_key: seed_key

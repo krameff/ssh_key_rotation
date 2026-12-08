@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.10.0] - 2026-12-08
+
+### Fixed
+
+- With `ssh_key_rotation_rollback_remove_new_key: true`, a failed verify stage could delete the new key after testing only the new key, leaving the host relying on an old key nobody had checked. The new key is now removed only after the old key itself logs in. If `old_private_key` is not given to the verify play, the new key is kept and the message says why.
+- A failed key-exchange check in the verify stage (`ssh_key_rotation_pqc_require_effective`) stopped the run without rolling back, leaving the new key, the drop-in and any crypto-policy change in place. It now rolls back like any other verify failure. A missing `new_private_key` now also rolls back instead of just stopping.
+- Running the verify stage again on its own, after a rotation had already finished, could roll back that finished rotation if it failed: put the retired key back, delete the drop-in and revert the crypto policy. It now undoes only what that verify run itself changed.
+- If a rotation never finished and left its crypto policy applied, the next install erased the record of the original policy, so it could never be restored automatically. The install now stops first and tells you how to put the policy back. Set `ssh_key_rotation_allow_unfinished_previous_run: true` to keep the applied policy and carry on. Hosts last rotated with an older release are not affected.
+- The check that a crypto-policy change cannot lock this playbook out compared the new policy with what your machine's ssh was built with (`ssh -Q`), not with what its config allows. A control node whose `ssh_config` or own crypto policy turned an algorithm off could pass the check and then be locked out the moment the policy was applied. It now uses the client's real settings (`ssh -G`, with the same options Ansible passes), and falls back to `ssh -Q` with a warning. The ssh checks also use the ssh program Ansible is configured to use.
+- FIPS mode was detected from the English text of an error message, so on a host without the kernel FIPS flag and a non-English locale it was wrongly treated as being in FIPS mode, and every non-FIPS algorithm was refused. It now checks whether the flag exists.
+- On a control node in FIPS mode, the check on requested algorithms said sshd would reject them, although only the control node's ssh client uses them there. The message now says so, and CA signature algorithms, which the client never uses, are no longer checked there.
+- If applying the crypto policy itself failed, the rollback warned that the policy had been changed and "changed by something else since". It now says the policy is unchanged and there is nothing to put back.
+- The rollback messages were wrong in a few cases: "NO credential could authenticate" when only the old key failed and the new key still works; nothing said when the crypto policy was deliberately left in place; an empty `old_private_key` could be counted as a successful check.
+
+### Added
+
+- `ssh_key_rotation_allow_unfinished_previous_run` (default `false`). A successful verify stage now records the rotation as `complete` in the host's state file.
+- The `rollback` molecule scenario now connects over real SSH, so it tests the rollback's own login checks. Before, those checks always failed in the containers and the scenario passed anyway. It also covers the fixes above, and a crypto policy that cannot be applied.
+
+### Documentation
+
+- The "What works where" table moved from the README to PQC.md.
+- README, QUICKSTART and PQC.md rewritten in plain language. The README is about half its old length, and its description of the install and verify steps now matches what the role does (it writes its own files in `sshd_config.d` and never sets `AuthorizedKeysFile`).
+- The example new key is now called `new_id_ed25519` (was `pwc_id_ed25519`).
+
 ## [0.9.2] - 2026-10-15
 
 ### Fixed
