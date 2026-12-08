@@ -229,9 +229,8 @@ Keep generated keys out of the working tree. `.gitignore` covers the common patt
 
 The collection follows [Semantic Versioning](https://semver.org/):
 
-The collection is pre-1.0 and has not been released, so there is nothing published to stay
-compatible with. Until 1.0.0 ships, behaviour may change within `0.x` releases without a major
-bump; the changes are still written up in `CHANGELOG.md` so they are never a surprise. The scheme
+The collection is pre-1.0. Until 1.0.0 ships, behaviour may change within `0.x` releases without
+a major bump; the changes are still written up in `CHANGELOG.md` so they are never a surprise. The scheme
 below applies from 1.0.0 onwards.
 
 - **Major** (1.0.0 to 2.0.0), for breaking changes: renamed or retyped variables, removed playbooks or features, or changed behaviour that could affect an existing workflow.
